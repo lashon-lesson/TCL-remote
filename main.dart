@@ -27,8 +27,6 @@ void main() {
 
 class C {
   static const bg = Color(0xFF0D0E11);
-  static const body = Color(0xFF1B1C20);
-  static const body2 = Color(0xFF16171B);
   static const btn = Color(0xFF24252A);
   static const sheet = Color(0xFF1C1D22);
   static const field = Color(0xFF121317);
@@ -39,6 +37,55 @@ class C {
   static const green = Color(0xFF22D38A);
   static const blue = Color(0xFF5AA2FF);
   static const amber = Color(0xFFFFB020);
+}
+
+/// צבעי "שלט אמיתי": גוף גרפיט על רקע חדר בהיר, מקשים בולטים עם "שפה" כהה מתחת
+class RC {
+  static const roomTop = Color(0xFFEEF0F3);
+  static const room = Color(0xFFD9DDE3);
+  static const body = Color(0xFF3A3F47);
+  static const body2 = Color(0xFF2C3037);
+  static const key = Color(0xFF4A5059);
+  static const keyTop = Color(0xFF565D67);
+  static const keyDown = Color(0xFF40454D);
+  static const lip = Color(0xFF23272D);
+  static const field = Color(0xFF24282E);
+  static const fieldDeep = Color(0xFF1A1D22);
+  static const text = Color(0xFFEEF1F4);
+  static const muted = Color(0xFFAAB2BC);
+  static const led = Color(0xFF551111);
+  static const ledOn = Color(0xFFFF2B2B);
+  static const ir = Color(0xFF111111);
+  static const red = [Color(0xFFE2434B), Color(0xFFB8262E)];
+  static const redLip = Color(0xFF7A1419);
+
+  static const bodyGradient = LinearGradient(
+    colors: [body2, body, body, body2],
+    stops: [0, 0.18, 0.82, 1],
+  );
+
+  static List<BoxShadow> shadow(bool down, [Color lipColor = lip]) => down
+      ? [
+          const BoxShadow(color: Color(0x66000000), blurRadius: 4, offset: Offset(0, 2)),
+          BoxShadow(color: lipColor, offset: const Offset(0, 1)),
+        ]
+      : [
+          const BoxShadow(color: Color(0x66000000), blurRadius: 10, offset: Offset(0, 6)),
+          BoxShadow(color: lipColor, offset: const Offset(0, 4)),
+        ];
+
+  static BoxDecoration keyDeco(
+          {double radius = 12, bool circle = false, List<Color>? colors, Color? lipColor, bool down = false}) =>
+      BoxDecoration(
+        shape: circle ? BoxShape.circle : BoxShape.rectangle,
+        borderRadius: circle ? null : BorderRadius.circular(radius),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: colors ?? const [keyTop, key],
+        ),
+        boxShadow: shadow(down, lipColor ?? lip),
+      );
 }
 
 class RemoteApp extends StatelessWidget {
@@ -88,6 +135,8 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _ledTimer?.cancel();
+    _led.dispose();
     for (final c in conns.values) {
       c.dispose();
     }
@@ -303,7 +352,18 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     return c;
   }
 
+  /// הנורה האדומה בראש השלט מהבהבת בכל לחיצה, כמו בשלט אמיתי
+  final _led = ValueNotifier<bool>(false);
+  Timer? _ledTimer;
+
+  void _blink() {
+    _led.value = true;
+    _ledTimer?.cancel();
+    _ledTimer = Timer(const Duration(milliseconds: 120), () => _led.value = false);
+  }
+
   void _key(int code) {
+    _blink();
     final c = _need();
     if (c == null) return;
     HapticFeedback.lightImpact();
@@ -311,6 +371,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   }
 
   Future<void> _power() async {
+    _blink();
     final c = cur;
     if (c == null) {
       _need();
@@ -339,6 +400,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   }
 
   void _launch(AppButton a) {
+    _blink();
     final c = _need();
     if (c == null) return;
     final id = a.idFor(c.tv.brand);
@@ -980,36 +1042,101 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
         ]));
   }
 
+  /// המספרים מוסתרים: נפתחים מלמטה כמו החצי התחתון של השלט
   void _showNumpad() {
-    _sheet((ctx, setS) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          _title('מספרים'),
-          const SizedBox(height: 8),
-          Directionality(
-            textDirection: TextDirection.ltr,
-            child: GridView.count(
-              crossAxisCount: 3,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 10,
-              crossAxisSpacing: 10,
-              childAspectRatio: 1.8,
-              children: [
-                for (var d = 1; d <= 9; d++) _numKey('$d', K.digit(d)),
-                _numKey('⌫', K.del),
-                _numKey('0', K.digit(0)),
-                _numKey('↵', K.enter),
-              ],
-            ),
+    HapticFeedback.selectionClick();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: const Color(0x66000000),
+      constraints: const BoxConstraints(maxWidth: 340),
+      builder: (ctx) {
+        Widget row(List<Widget> keys, double gap) => Padding(
+              padding: EdgeInsets.only(bottom: gap),
+              child: Row(children: [
+                for (var i = 0; i < keys.length; i++) ...[
+                  if (i > 0) SizedBox(width: gap),
+                  Expanded(child: keys[i]),
+                ],
+              ]),
+            );
+        Widget extra(IconData icon, String label, int code) => _rkey(
+              semantics: label,
+              onPress: () => _key(code),
+              height: 46,
+              radius: 16,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(icon, size: 18),
+                  const SizedBox(height: 2),
+                  Text(label, style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
+                ]),
+              ),
+            );
+        return Container(
+          decoration: const BoxDecoration(
+            gradient: RC.bodyGradient,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(34)),
+            boxShadow: [BoxShadow(color: Color(0x66000000), blurRadius: 40, offset: Offset(0, -14))],
           ),
-          _ghost('סגור', () => Navigator.pop(ctx)),
-        ]));
+          padding: EdgeInsets.fromLTRB(22, 12, 22, 22 + MediaQuery.of(ctx).padding.bottom),
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Center(
+                child: Container(
+                  width: 44,
+                  height: 5,
+                  decoration: BoxDecoration(color: const Color(0x33FFFFFF), borderRadius: BorderRadius.circular(3)),
+                ),
+              ),
+              const SizedBox(height: 14),
+              // לוח המספרים תמיד משמאל לימין (1 2 3 מצד שמאל), גם כשהאפליקציה בעברית
+              Directionality(
+                textDirection: TextDirection.ltr,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  for (var r = 0; r < 3; r++)
+                    row([for (var d = r * 3 + 1; d <= r * 3 + 3; d++) _numKey('$d', K.digit(d), '$d')], 10),
+                  row([
+                    _numKey('☰', K.menu, 'תפריט'),
+                    _numKey('0', K.digit(0), '0'),
+                    _numKey('⌫', K.del, 'מחיקה'),
+                  ], 10),
+                ]),
+              ),
+              const SizedBox(height: 4),
+              const Text('עוד מקשים',
+                  textAlign: TextAlign.center, style: TextStyle(color: RC.muted, fontSize: 11, letterSpacing: 0.5)),
+              const SizedBox(height: 8),
+              row([
+                extra(Icons.keyboard_return, 'Enter', K.enter),
+                extra(Icons.play_arrow_rounded, 'הפעלה', K.playPause),
+                extra(Icons.search, 'חיפוש', K.search),
+                extra(Icons.settings_outlined, 'הגדרות', K.settings),
+              ], 8),
+              const SizedBox(height: 6),
+              _rkey(
+                semantics: 'סגירה',
+                fireOnDown: false,
+                onPress: () => Navigator.pop(ctx),
+                height: 44,
+                radius: 14,
+                child: const Text('סגירה', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+              ),
+            ]),
+          ),
+        );
+      },
+    );
   }
 
-  Widget _numKey(String label, int code) => Press(
-        fireOnDown: true,
+  Widget _numKey(String label, int code, String semantics) => _rkey(
+        semantics: semantics,
         onPress: () => _key(code),
-        decoration: BoxDecoration(color: C.btn, borderRadius: BorderRadius.circular(14)),
-        child: Text(label, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+        height: 52,
+        radius: 26,
+        child: Text(label, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
       );
 
   void _showKeyboard() {
@@ -1581,220 +1708,361 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: SafeArea(
-        child: identity == null
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(28),
-                  child: _initError != null
-                      ? Column(mainAxisSize: MainAxisSize.min, children: [
-                          const Text('⚠️', style: TextStyle(fontSize: 38)),
-                          const SizedBox(height: 14),
-                          const Text('השלט לא הצליח לעלות',
-                              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-                          const SizedBox(height: 8),
-                          Text(_initError!,
-                              textAlign: TextAlign.center,
-                              textDirection: TextDirection.ltr,
-                              style: const TextStyle(color: C.muted, fontSize: 12)),
-                          const SizedBox(height: 18),
-                          _primary('נסה שוב', _init),
-                        ])
-                      : Column(mainAxisSize: MainAxisSize.min, children: [
-                          const CircularProgressIndicator(color: C.green),
-                          const SizedBox(height: 16),
-                          const Text('מכין את השלט…', style: TextStyle(color: C.muted)),
-                          if (_initSecs >= 3) ...[
-                            const SizedBox(height: 8),
-                            Text('פתיחה ראשונה: יוצר מפתח זיהוי לטלפון ($_initSecs שניות)',
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(color: Color(0xFF55585F), fontSize: 12)),
-                          ],
-                        ]),
-                ),
-              )
-            : Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    if (_update != null) _updateBanner(),
-                    _remote(),
-                    const SizedBox(height: 10),
-                    Text('גרסה $appVersion · עודכן $appStamp',
-                        style: const TextStyle(color: Color(0xFF55585F), fontSize: 10.5)),
-                  ]),
-                ),
-              ),
+    final ready = identity != null;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      // רקע בהיר מאחורי השלט – אייקונים כהים בשורת המצב
+      value: ready ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: ready ? RC.room : C.bg,
+        body: Container(
+          decoration: ready
+              ? const BoxDecoration(
+                  gradient: RadialGradient(
+                    center: Alignment.topCenter,
+                    radius: 1.4,
+                    colors: [RC.roomTop, RC.room],
+                  ),
+                )
+              : null,
+          child: SafeArea(
+            child: !ready
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: _initError != null
+                          ? Column(mainAxisSize: MainAxisSize.min, children: [
+                              const Text('⚠️', style: TextStyle(fontSize: 38)),
+                              const SizedBox(height: 14),
+                              const Text('השלט לא הצליח לעלות',
+                                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                              const SizedBox(height: 8),
+                              Text(_initError!,
+                                  textAlign: TextAlign.center,
+                                  textDirection: TextDirection.ltr,
+                                  style: const TextStyle(color: C.muted, fontSize: 12)),
+                              const SizedBox(height: 18),
+                              _primary('נסה שוב', _init),
+                            ])
+                          : Column(mainAxisSize: MainAxisSize.min, children: [
+                              const CircularProgressIndicator(color: C.green),
+                              const SizedBox(height: 16),
+                              const Text('מכין את השלט…', style: TextStyle(color: C.muted)),
+                              if (_initSecs >= 3) ...[
+                                const SizedBox(height: 8),
+                                Text('פתיחה ראשונה: יוצר מפתח זיהוי לטלפון ($_initSecs שניות)',
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(color: Color(0xFF55585F), fontSize: 12)),
+                              ],
+                            ]),
+                    ),
+                  )
+                : Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(10, 14, 10, 14),
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        if (_update != null) _updateBanner(),
+                        _remote(),
+                        const SizedBox(height: 12),
+                        Text('גרסה $appVersion · עודכן $appStamp',
+                            style: const TextStyle(color: Color(0xFF6B717A), fontSize: 10.5)),
+                      ]),
+                    ),
+                  ),
+          ),
+        ),
       ),
     );
   }
 
+  /// מקש בולט של השלט: שוקע 3 פיקסלים בלחיצה
+  Widget _rkey({
+    required Widget child,
+    required VoidCallback onPress,
+    String? semantics,
+    VoidCallback? onLongPress,
+    bool fireOnDown = true,
+    bool repeat = false,
+    double? width,
+    double? height,
+    double radius = 12,
+    bool circle = false,
+    List<Color>? colors,
+    Color? lip,
+    Color textColor = RC.text,
+  }) =>
+      Press(
+        semantics: semantics,
+        fireOnDown: fireOnDown,
+        repeat: repeat,
+        onPress: onPress,
+        onLongPress: onLongPress,
+        width: width,
+        height: height,
+        sink: 3,
+        decoration: RC.keyDeco(radius: radius, circle: circle, colors: colors, lipColor: lip),
+        downDecoration: RC.keyDeco(radius: radius, circle: circle, colors: colors, lipColor: lip, down: true),
+        child: IconTheme.merge(
+          data: IconThemeData(color: textColor),
+          child: DefaultTextStyle.merge(
+            style: TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 13),
+            child: child,
+          ),
+        ),
+      );
+
+  Widget _keyLabel(IconData? icon, String text) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (icon != null) ...[
+              Icon(icon, size: 16),
+              const SizedBox(width: 5),
+            ],
+            Text(text, maxLines: 1, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          ]),
+        ),
+      );
+
+  Widget _row3(List<Widget> keys) => Row(children: [
+        for (var i = 0; i < keys.length; i++) ...[
+          if (i > 0) const SizedBox(width: 12),
+          Expanded(child: keys[i]),
+        ],
+      ]);
+
   Widget _remote() {
     final c = cur;
+    final on = c?.isReady == true && c?.powered != false;
+    final muted = c?.muted == true;
     return Container(
-      constraints: const BoxConstraints(maxWidth: 380),
-      padding: const EdgeInsets.fromLTRB(20, 22, 20, 24),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-            begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [C.body, C.body2]),
-        borderRadius: BorderRadius.circular(34),
-        border: Border.all(color: const Color(0xFF2A2C32)),
-        boxShadow: const [BoxShadow(color: Color(0x8C000000), blurRadius: 60, offset: Offset(0, 30))],
+      constraints: const BoxConstraints(maxWidth: 340),
+      padding: const EdgeInsets.fromLTRB(22, 22, 22, 30),
+      decoration: const BoxDecoration(
+        gradient: RC.bodyGradient,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(60), bottom: Radius.circular(46)),
+        boxShadow: [BoxShadow(color: Color(0x55000000), blurRadius: 60, offset: Offset(0, 30))],
       ),
-      child: Directionality(
-        textDirection: TextDirection.ltr,
+      child: DefaultTextStyle.merge(
+        style: const TextStyle(color: RC.text),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          // שורה עליונה
-          Row(children: [
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _showTvSheet,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Row(children: [
-                    Text(c?.brandLabel ?? 'TV',
-                        style: const TextStyle(
-                            color: C.red, fontWeight: FontWeight.w800, fontSize: 17, letterSpacing: 3)),
-                    const SizedBox(width: 6),
-                    StatusDot(c?.status),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(c?.tv.name ?? 'הוסף טלוויזיה',
-                          overflow: TextOverflow.ellipsis,
-                          textDirection: TextDirection.rtl,
-                          style: const TextStyle(color: C.muted, fontSize: 12)),
-                    ),
-                  ]),
-                ),
+          // נורית אדומה וחלון אינפרא־אדום
+          Center(child: _ledDot()),
+          const SizedBox(height: 12),
+          Center(
+            child: Container(
+              width: 46,
+              height: 10,
+              decoration: BoxDecoration(
+                color: RC.ir,
+                borderRadius: BorderRadius.circular(6),
+                boxShadow: const [BoxShadow(color: Color(0x40B0001F), blurRadius: 6)],
               ),
             ),
-            _round(Icons.input, _showInputs, 'מקור קלט'),
-            const SizedBox(width: 10),
-            _round(Icons.settings_outlined, () => _key(K.settings), 'הגדרות'),
-            const SizedBox(width: 10),
-            Press(
+          ),
+          const SizedBox(height: 14),
+          // בחירת טלוויזיה + הדלקה
+          Row(children: [
+            Expanded(child: _tvPicker(c)),
+            const SizedBox(width: 12),
+            _rkey(
               semantics: 'הדלקה וכיבוי',
-              fireOnDown: true,
               onPress: _power,
-              width: 44,
-              height: 44,
-              decoration: c?.isReady == true && c?.powered != false
-                  ? BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: const Color(0xFF123526),
-                      border: Border.all(color: const Color(0xFF1D6B4A)),
-                      boxShadow: const [BoxShadow(color: Color(0x5922D38A), blurRadius: 16)],
-                    )
-                  : BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: C.btn,
-                      border: Border.all(color: C.line),
-                    ),
-              child: Icon(Icons.power_settings_new,
-                  color: c?.isReady == true && c?.powered != false ? C.green : C.muted, size: 20),
+              width: 50,
+              height: 50,
+              circle: true,
+              colors: RC.red,
+              lip: RC.redLip,
+              textColor: on ? Colors.white : const Color(0xCCFFFFFF),
+              child: const Icon(Icons.power_settings_new, size: 22),
+            ),
+          ]),
+          const SizedBox(height: 18),
+          _row3([
+            _rkey(
+              semantics: 'מקלדת',
+              fireOnDown: false,
+              onPress: () {
+                _blink();
+                HapticFeedback.selectionClick();
+                _showKeyboard();
+              },
+              height: 40,
+              child: _keyLabel(Icons.keyboard_outlined, 'מקלדת'),
+            ),
+            _rkey(
+              semantics: 'פקודה קולית',
+              fireOnDown: false,
+              onPress: () {
+                _blink();
+                HapticFeedback.selectionClick();
+                _showVoice();
+              },
+              height: 40,
+              child: _keyLabel(Icons.mic_none, 'דיבור'),
+            ),
+            _rkey(
+              semantics: 'מספרים',
+              fireOnDown: false,
+              onPress: _showNumpad,
+              height: 40,
+              child: _keyLabel(null, '123 מספרים'),
             ),
           ]),
           const SizedBox(height: 22),
-          const Text('אפליקציות ומקורות',
-              textAlign: TextAlign.right,
-              textDirection: TextDirection.rtl,
-              style: TextStyle(color: C.muted, fontSize: 11)),
-          const SizedBox(height: 10),
-          for (var r = 0; r < apps.length; r += 2) ...[
-            Row(children: [
-              Expanded(child: _appBtn(apps[r])),
-              const SizedBox(width: 10),
-              Expanded(child: r + 1 < apps.length ? _appBtn(apps[r + 1]) : const SizedBox()),
-            ]),
-            const SizedBox(height: 10),
-          ],
-          const SizedBox(height: 16),
           Center(child: _dpad()),
-          const SizedBox(height: 26),
+          const SizedBox(height: 22),
+          _row3([
+            _rkey(
+              semantics: 'חזרה',
+              onPress: () => _key(K.back),
+              height: 40,
+              child: _keyLabel(Icons.undo_rounded, 'חזרה'),
+            ),
+            _rkey(
+              semantics: 'בית',
+              onPress: () => _key(K.home),
+              height: 40,
+              child: _keyLabel(Icons.home_outlined, 'בית'),
+            ),
+            _rkey(
+              semantics: 'מקור קלט',
+              fireOnDown: false,
+              onPress: () {
+                _blink();
+                HapticFeedback.selectionClick();
+                _showInputs();
+              },
+              height: 40,
+              child: _keyLabel(Icons.input, 'מקור'),
+            ),
+          ]),
+          const SizedBox(height: 20),
+          // ווליום, השתקה, ערוצים
           Row(children: [
-            Expanded(child: _rocker('VOL', const Text('+', style: TextStyle(fontSize: 26)), K.volUp,
-                const Text('−', style: TextStyle(fontSize: 26)), K.volDown)),
-            const SizedBox(width: 12),
-            Column(children: [
-              _circle(
-                Icons.volume_off,
-                'MUTE',
-                K.mute,
-                BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: c?.muted == true ? C.red : const Color(0xFF5A1C1F),
-                  border: Border.all(color: const Color(0xFF8A2A2E)),
-                ),
-                c?.muted == true ? Colors.white : const Color(0xFFFF7B7D),
-              ),
-              const SizedBox(height: 10),
-              _circle(Icons.play_arrow_rounded, 'PLAY', K.playPause,
-                  const BoxDecoration(shape: BoxShape.circle, color: C.btn), C.text),
+            Expanded(
+              child: _rocker('VOL', const Text('+'), K.volUp, 'הגברת קול', const Text('−'), K.volDown,
+                  'הנמכת קול'),
+            ),
+            const SizedBox(width: 16),
+            _rkey(
+              semantics: 'השתקה',
+              onPress: () => _key(K.mute),
+              width: 52,
+              height: 52,
+              circle: true,
+              colors: muted ? RC.red : null,
+              lip: muted ? RC.redLip : null,
+              child: const Icon(Icons.volume_off, size: 22),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: _rocker('CH', const Icon(Icons.keyboard_arrow_up), K.chUp, 'ערוץ הבא',
+                  const Icon(Icons.keyboard_arrow_down), K.chDown, 'ערוץ קודם'),
+            ),
+          ]),
+          const SizedBox(height: 22),
+          // מקשי האפליקציות הצבעוניים (לחיצה ארוכה – עריכה)
+          for (var r = 0; r < apps.length; r += 4) ...[
+            if (r > 0) const SizedBox(height: 12),
+            Row(children: [
+              for (var i = r; i < r + 4; i++) ...[
+                if (i > r) const SizedBox(width: 10),
+                Expanded(child: i < apps.length ? _appKey(apps[i]) : const SizedBox()),
+              ],
             ]),
-            const SizedBox(width: 12),
-            Expanded(child: _rocker('CH', const Icon(Icons.arrow_drop_up, size: 34), K.chUp,
-                const Icon(Icons.arrow_drop_down, size: 34), K.chDown)),
-          ]),
-          const SizedBox(height: 18),
-          Row(children: [
-            Expanded(child: _navBtn(Icons.arrow_back, 'Back', K.back, C.text, null)),
-            const SizedBox(width: 8),
-            Expanded(child: _navBtn(Icons.home_outlined, 'Home', K.home, C.green, C.green)),
-            const SizedBox(width: 8),
-            Expanded(child: _navBtn(Icons.search, 'Search', K.search, C.blue, C.blue)),
-            const SizedBox(width: 8),
-            Expanded(child: _navBtn(Icons.menu, 'Menu', K.menu, C.amber, C.amber)),
-          ]),
-          const SizedBox(height: 14),
-          Row(children: [
-            Expanded(child: _wideBtn(Icons.dialpad, '123', _showNumpad)),
-            const SizedBox(width: 8),
-            Expanded(child: _voiceBtn()),
-            const SizedBox(width: 8),
-            Expanded(child: _wideBtn(Icons.keyboard_outlined, 'Keys', _showKeyboard)),
-          ]),
+          ],
         ]),
       ),
     );
   }
 
-  Widget _round(IconData icon, VoidCallback onTap, String label) => Press(
-        semantics: label,
-        fireOnDown: true,
-        onPress: onTap,
-        width: 44,
-        height: 44,
-        decoration: const BoxDecoration(shape: BoxShape.circle, color: C.btn),
-        child: Icon(icon, size: 19, color: C.text),
+  Widget _ledDot() => ValueListenableBuilder<bool>(
+        valueListenable: _led,
+        builder: (context, lit, _) => AnimatedContainer(
+          duration: const Duration(milliseconds: 50),
+          width: 6,
+          height: 6,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: lit ? RC.ledOn : RC.led,
+            boxShadow: lit ? const [BoxShadow(color: RC.ledOn, blurRadius: 8)] : const <BoxShadow>[],
+          ),
+        ),
       );
 
-  Widget _appBtn(AppButton a) {
+  /// שדה בחירת הטלוויזיה – שקוע בגוף השלט; לחיצה פותחת את "הטלוויזיות שלי"
+  Widget _tvPicker(TvRemote? c) => Semantics(
+        button: true,
+        label: 'בחירת טלוויזיה',
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            _showTvSheet();
+          },
+          child: Container(
+            height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [RC.fieldDeep, RC.field],
+              ),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0x40000000)),
+            ),
+            child: Row(children: [
+              StatusDot(c?.status),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(c?.tv.name ?? 'הוסף טלוויזיה',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: RC.text, fontSize: 13, fontWeight: FontWeight.w600)),
+              ),
+              const SizedBox(width: 6),
+              Text(c?.brandLabel ?? 'TV',
+                  maxLines: 1,
+                  style: const TextStyle(
+                      color: C.red, fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.5)),
+              const Spacer(),
+              const Icon(Icons.arrow_drop_down, size: 20, color: RC.muted),
+            ]),
+          ),
+        ),
+      );
+
+  List<Color> _appColors(AppButton a) {
+    final n = '${a.id} ${a.label}'.toLowerCase();
+    if (n.contains('freetv')) return const [Color(0xFF3A7BD5), Color(0xFF2A5EA8)];
+    if (n.contains('cellcom')) return const [Color(0xFF8B5CC7), Color(0xFF6A3FA3)];
+    if (n.contains('youtube')) return const [Color(0xFFEF4B4B), Color(0xFFC22F2F)];
+    if (n.contains('netflix')) return const [Color(0xFF2A2A2A), Color(0xFF111111)];
     final col = Color(a.color);
-    return Press(
+    return [col, Color.lerp(col, Colors.black, 0.25)!];
+  }
+
+  Widget _appKey(AppButton a) {
+    final cols = _appColors(a);
+    return _rkey(
       semantics: a.label,
+      fireOnDown: false,
       onPress: () => _launch(a),
       onLongPress: () => _editApp(a),
-      height: 44,
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E1F24),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: col.withAlpha(102)),
+      height: 40,
+      radius: 10,
+      colors: cols,
+      lip: Color.lerp(cols.last, Colors.black, 0.55)!,
+      textColor: Colors.white,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(a.label, maxLines: 1, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+        ),
       ),
-      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 3),
-          decoration: BoxDecoration(color: col, borderRadius: BorderRadius.circular(4)),
-          child: const Icon(Icons.play_arrow_rounded, size: 14, color: Color(0xFF111111)),
-        ),
-        const SizedBox(width: 8),
-        Flexible(
-          child: Text(a.label,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: col, fontWeight: FontWeight.w700, fontSize: 14)),
-        ),
-      ]),
     );
   }
 
@@ -1804,132 +2072,97 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
           fireOnDown: true,
           repeat: true,
           onPress: () => _key(code),
-          width: 64,
-          height: 64,
+          width: 70,
+          height: 70,
           decoration: const BoxDecoration(shape: BoxShape.circle),
-          child: Icon(icon, size: 26, color: const Color(0xFFCFD1D6)),
+          child: Icon(icon, size: 40, color: RC.muted),
         );
 
-    return SizedBox(
-      width: 228,
-      height: 228,
-      child: Stack(children: [
-        Container(
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: const RadialGradient(
-                center: Alignment(0, -0.2), colors: [Color(0xFF25262B), Color(0xFF1C1D21)]),
-            border: Border.all(color: const Color(0xFF2E3036)),
-          ),
-        ),
-        Positioned(top: 4, left: 82, child: arrow(Icons.keyboard_arrow_up, K.up, 'למעלה')),
-        Positioned(bottom: 4, left: 82, child: arrow(Icons.keyboard_arrow_down, K.down, 'למטה')),
-        Positioned(left: 4, top: 82, child: arrow(Icons.keyboard_arrow_left, K.left, 'שמאלה')),
-        Positioned(right: 4, top: 82, child: arrow(Icons.keyboard_arrow_right, K.right, 'ימינה')),
-        Positioned(
-          left: 57,
-          top: 57,
-          child: Press(
-            semantics: 'אישור',
-            fireOnDown: true,
-            onPress: () => _key(K.ok),
-            width: 114,
-            height: 114,
-            decoration: BoxDecoration(
+    // החיצים במיקומם הפיזי – לא מתהפכים בעברית
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: SizedBox(
+        width: 220,
+        height: 220,
+        child: Stack(children: [
+          Container(
+            decoration: const BoxDecoration(
               shape: BoxShape.circle,
-              color: const Color(0xFF141518),
-              border: Border.all(color: const Color(0xFF2C2E34)),
-              boxShadow: const [BoxShadow(color: Color(0x80000000), blurRadius: 14, offset: Offset(0, 6))],
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0xFF4D545E), Color(0xFF3A4048)],
+              ),
+              boxShadow: [
+                BoxShadow(color: Color(0x73000000), blurRadius: 18, offset: Offset(0, 10)),
+                BoxShadow(color: RC.lip, offset: Offset(0, 6)),
+              ],
             ),
-            child: const Text('OK', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
           ),
-        ),
-      ]),
+          Positioned(top: 2, left: 75, child: arrow(Icons.arrow_drop_up, K.up, 'למעלה')),
+          Positioned(bottom: 2, left: 75, child: arrow(Icons.arrow_drop_down, K.down, 'למטה')),
+          Positioned(left: 2, top: 75, child: arrow(Icons.arrow_left, K.left, 'שמאלה')),
+          Positioned(right: 2, top: 75, child: arrow(Icons.arrow_right, K.right, 'ימינה')),
+          Positioned(
+            left: 60,
+            top: 60,
+            child: _rkey(
+              semantics: 'אישור',
+              onPress: () => _key(K.ok),
+              width: 100,
+              height: 100,
+              circle: true,
+              child: const Text('OK', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+            ),
+          ),
+        ]),
+      ),
     );
   }
 
-  Widget _rocker(String label, Widget top, int topKey, Widget bottom, int bottomKey) {
+  /// מקש נדנדה (ווליום / ערוצים): שני חצאים ותווית באמצע, בתוך גלולה אחת
+  Widget _rocker(String label, Widget up, int upKey, String upLabel, Widget down, int downKey, String downLabel) {
+    const flat = BoxDecoration(
+      gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [RC.keyTop, RC.key]),
+    );
+    const pressed = BoxDecoration(
+      gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [RC.key, RC.keyDown]),
+    );
+    Widget half(Widget child, int code, String sem) => Press(
+          semantics: sem,
+          fireOnDown: true,
+          repeat: true,
+          onPress: () => _key(code),
+          height: 52,
+          sink: 2,
+          decoration: flat,
+          downDecoration: pressed,
+          child: IconTheme.merge(
+            data: const IconThemeData(color: RC.text, size: 30),
+            child: DefaultTextStyle.merge(
+              style: const TextStyle(color: RC.text, fontSize: 24, fontWeight: FontWeight.w600),
+              child: child,
+            ),
+          ),
+        );
     return Container(
-      height: 118,
-      decoration: BoxDecoration(color: C.btn, borderRadius: BorderRadius.circular(18)),
-      child: Column(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        Press(
-            fireOnDown: true,
-            repeat: true,
-            onPress: () => _key(topKey),
-            height: 44,
-            child: DefaultTextStyle.merge(style: const TextStyle(color: Color(0xFFD7D9DE)), child: top)),
-        Text(label,
-            style: const TextStyle(color: C.muted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
-        Press(
-            fireOnDown: true,
-            repeat: true,
-            onPress: () => _key(bottomKey),
-            height: 44,
-            child: DefaultTextStyle.merge(style: const TextStyle(color: Color(0xFFD7D9DE)), child: bottom)),
-      ]),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(26), boxShadow: RC.shadow(false)),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(26),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          half(up, upKey, upLabel),
+          Container(
+            color: RC.key,
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            alignment: Alignment.center,
+            child: Text(label,
+                style: const TextStyle(color: RC.muted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1)),
+          ),
+          half(down, downKey, downLabel),
+        ]),
+      ),
     );
   }
-
-  Widget _circle(IconData icon, String label, int code, BoxDecoration deco, Color color) => Press(
-        semantics: label,
-        fireOnDown: true,
-        onPress: () => _key(code),
-        width: 56,
-        height: 56,
-        decoration: deco,
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 17, color: color),
-          const SizedBox(height: 1),
-          Text(label, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: color)),
-        ]),
-      );
-
-  Widget _navBtn(IconData icon, String label, int code, Color color, Color? ring) => Press(
-        semantics: label,
-        fireOnDown: true,
-        onPress: () => _key(code),
-        height: 56,
-        decoration: BoxDecoration(
-          color: C.btn,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: ring == null ? Colors.transparent : ring.withAlpha(90)),
-        ),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 19, color: color),
-          const SizedBox(height: 3),
-          Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color)),
-        ]),
-      );
-
-  Widget _voiceBtn() => Press(
-        semantics: 'פקודה קולית',
-        onPress: _showVoice,
-        height: 44,
-        decoration: BoxDecoration(
-          color: const Color(0xFF15283F),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: C.blue.withAlpha(110)),
-        ),
-        child: const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Icon(Icons.mic, size: 19, color: C.blue),
-          SizedBox(width: 6),
-          Text('Voice', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: C.blue)),
-        ]),
-      );
-
-  Widget _wideBtn(IconData icon, String label, VoidCallback onTap) => Press(
-        semantics: label,
-        onPress: onTap,
-        height: 44,
-        decoration: BoxDecoration(color: C.btn, borderRadius: BorderRadius.circular(12)),
-        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Icon(icon, size: 19, color: const Color(0xFFCFD1D6)),
-          const SizedBox(width: 8),
-          Text(label,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFFCFD1D6))),
-        ]),
-      );
 }
 
 // ---------- פענוח פקודות קוליות ----------
@@ -2161,6 +2394,10 @@ class Press extends StatefulWidget {
   final double? height;
   final String? semantics;
 
+  /// מקש "פיזי": בלחיצה שוקע sink פיקסלים ומחליף לעיצוב downDecoration (במקום להתכווץ)
+  final BoxDecoration? downDecoration;
+  final double sink;
+
   const Press({
     super.key,
     required this.child,
@@ -2172,6 +2409,8 @@ class Press extends StatefulWidget {
     this.width,
     this.height,
     this.semantics,
+    this.downDecoration,
+    this.sink = 0,
   });
 
   @override
@@ -2224,6 +2463,7 @@ class _PressState extends State<Press> {
   @override
   Widget build(BuildContext context) {
     final d = widget.decoration;
+    final dd = widget.downDecoration;
     return Semantics(
       button: true,
       label: widget.semantics,
@@ -2232,24 +2472,34 @@ class _PressState extends State<Press> {
         onPointerDown: _onDown,
         onPointerUp: _onUp,
         onPointerCancel: (_) => _stop(),
-        child: AnimatedScale(
-          scale: _down ? 0.95 : 1,
-          duration: const Duration(milliseconds: 80),
-          child: Container(
-            width: widget.width,
-            height: widget.height,
-            alignment: Alignment.center,
-            decoration: d,
-            foregroundDecoration: _down
-                ? BoxDecoration(
-                    color: const Color(0x14FFFFFF),
-                    shape: d?.shape ?? BoxShape.rectangle,
-                    borderRadius: d?.borderRadius,
-                  )
-                : null,
-            child: widget.child,
-          ),
-        ),
+        child: dd != null
+            ? AnimatedContainer(
+                duration: const Duration(milliseconds: 60),
+                width: widget.width,
+                height: widget.height,
+                alignment: Alignment.center,
+                transform: Matrix4.translationValues(0.0, _down ? widget.sink : 0.0, 0.0),
+                decoration: _down ? dd : (d ?? dd),
+                child: widget.child,
+              )
+            : AnimatedScale(
+                scale: _down ? 0.95 : 1,
+                duration: const Duration(milliseconds: 80),
+                child: Container(
+                  width: widget.width,
+                  height: widget.height,
+                  alignment: Alignment.center,
+                  decoration: d,
+                  foregroundDecoration: _down
+                      ? BoxDecoration(
+                          color: const Color(0x14FFFFFF),
+                          shape: d?.shape ?? BoxShape.rectangle,
+                          borderRadius: d?.borderRadius,
+                        )
+                      : null,
+                  child: widget.child,
+                ),
+              ),
       ),
     );
   }
