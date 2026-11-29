@@ -1139,158 +1139,334 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
         child: Text(label, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
       );
 
+  /// הקלדה בטלוויזיה: חלון בעיצוב של השלט, שיושב מעל המקלדת של הטלפון,
+  /// עם שורת ניווט קטנה כדי לזוז בין ההצעות בטלוויזיה בלי לסגור אותו
   void _showKeyboard() {
     final text = TextEditingController();
     Timer? debounce;
     var sent = '';
     cur?.textReset();
+    HapticFeedback.selectionClick();
 
-    _sheet((ctx, setS) {
-      // טלוויזיות מקבלות רק את ההודעה הראשונה ברצף מהיר – לכן לא שולחים כל אות,
-      // אלא את כל הטקסט בהודעה אחת, כשמפסיקים להקליד לרגע (או בלחיצה על חפש)
-      bool flush() {
-        debounce?.cancel();
-        debounce = null;
-        final v = text.text;
-        final c = cur;
-        if (c == null || !c.isReady || v.isEmpty || v == sent) return false;
-        sent = v;
-        c.sendText(v);
-        return true;
-      }
-
-      void live(String v) {
-        debounce?.cancel();
-        debounce = Timer(const Duration(milliseconds: 1000), flush);
-      }
-
-      void search() {
-        if (flush()) {
-          Timer(const Duration(milliseconds: 600), () => _key(K.enter));
-        } else {
-          _key(K.enter);
-        }
-      }
-
-      // חיפוש ביוטיוב בלי המקלדת של הטלוויזיה – עובד גם בעברית
-      Future<void> ytSearch(bool play) async {
-        final q = text.text.trim();
-        final c = _need();
-        if (c == null) return;
-        if (q.isEmpty) {
-          _toast('קודם כתוב מה לחפש');
-          return;
-        }
-        debounce?.cancel();
-        Navigator.pop(ctx);
-        _toast(play ? 'מחפש ומנגן ביוטיוב…' : 'פותח תוצאות ביוטיוב…');
-        final r = await c.searchIn(_searchApp(), q, preferLink: play);
-        if (!mounted) return;
-        _toast(switch (r) {
-          'video' => 'מנגן ביוטיוב: "$q"',
-          'link' => 'פותח ביוטיוב את התוצאות ל"$q"',
-          'novideo' => 'יוטיוב נפתחה, אבל לא נמצאה תוצאה ל"$q"',
-          'opened' => 'יוטיוב נפתחה',
-          _ => 'הטלוויזיה לא עונה',
-        });
-      }
-
-      Future<void> asKeys() async {
-        final c = _need();
-        if (c == null || text.text.isEmpty) return;
-        final skipped = <String>{};
-        for (final ch in text.text.split('')) {
-          final k = K.forChar(ch);
-          if (k == null) {
-            skipped.add(ch);
-            continue;
-          }
-          c.sendKey(k);
-          await Future.delayed(const Duration(milliseconds: 60));
-        }
-        _toast(skipped.isEmpty ? 'נשלח' : 'נשלח. תווים שלא נתמכים בשיטה הזו: ${skipped.join()}');
-      }
-
+    // טלוויזיות מקבלות רק את ההודעה הראשונה ברצף מהיר – לכן לא שולחים כל אות,
+    // אלא את כל הטקסט בהודעה אחת, כשמפסיקים להקליד לרגע (או בלחיצה על שלח)
+    bool flush() {
+      debounce?.cancel();
+      debounce = null;
+      final v = text.text;
       final c = cur;
-      return ListenableBuilder(
-        listenable: c ?? ValueNotifier(0),
-        builder: (ctx, _) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          _title('הקלדה בטלוויזיה'),
-          _hint('בטלוויזיה עמוד על שדה החיפוש (ביוטיוב, בנטפליקס או בכל אפליקציה) ולחץ OK, כך שהמקלדת של הטלוויזיה תופיע. מה שתקליד כאן יופיע שם מיד, גם בעברית.'),
-          if (c?.reportsIme == true) Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Row(children: [
-              StatusDot(c?.imeActive == true ? TvStatus.ready : TvStatus.connecting),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                    c?.imeActive == true
-                        ? 'שדה ההקלדה בטלוויזיה מחובר'
-                        : 'ממתין לשדה הקלדה בטלוויזיה…',
-                    style: const TextStyle(color: C.muted, fontSize: 12.5)),
+      if (c == null || !c.isReady || v.isEmpty || v == sent) return false;
+      sent = v;
+      c.sendText(v);
+      return true;
+    }
+
+    void live(String v) {
+      debounce?.cancel();
+      debounce = Timer(const Duration(milliseconds: 450), flush);
+    }
+
+    void search() {
+      _blink();
+      HapticFeedback.lightImpact();
+      if (flush()) {
+        Timer(const Duration(milliseconds: 600), () => _key(K.enter));
+      } else {
+        _key(K.enter);
+      }
+    }
+
+    // השדה התרוקן: מנקים גם את מה שכבר נשלח לטלוויזיה
+    void emptied() {
+      debounce?.cancel();
+      debounce = null;
+      final c = cur;
+      if (c != null && sent.isNotEmpty) {
+        c.clearText(sent.length);
+      } else {
+        _key(K.del);
+      }
+      sent = '';
+    }
+
+    void deleteOne() {
+      _blink();
+      HapticFeedback.lightImpact();
+      final v = text.text;
+      if (v.isEmpty) {
+        _key(K.del);
+        return;
+      }
+      final nv = v.characters.skipLast(1).toString();
+      text.text = nv;
+      if (nv.isEmpty) {
+        emptied();
+      } else {
+        live(nv);
+      }
+    }
+
+    void clearAll() {
+      _blink();
+      HapticFeedback.lightImpact();
+      text.clear();
+      emptied();
+    }
+
+    Future<void> asKeys() async {
+      _blink();
+      final c = _need();
+      if (c == null || text.text.isEmpty) return;
+      HapticFeedback.lightImpact();
+      final skipped = <String>{};
+      for (final ch in text.text.split('')) {
+        final k = K.forChar(ch);
+        if (k == null) {
+          skipped.add(ch);
+          continue;
+        }
+        c.sendKey(k);
+        await Future.delayed(const Duration(milliseconds: 60));
+      }
+      _toast(skipped.isEmpty ? 'נשלח' : 'נשלח. תווים שלא נתמכים בשיטה הזו: ${skipped.join()}');
+    }
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: const Color(0x66000000),
+      constraints: const BoxConstraints(maxWidth: 420),
+      builder: (ctx) {
+        // חיפוש ביוטיוב בלי המקלדת של הטלוויזיה – עובד גם בעברית
+        Future<void> ytSearch(bool play) async {
+          _blink();
+          final q = text.text.trim();
+          final c = _need();
+          if (c == null) return;
+          if (q.isEmpty) {
+            _toast('קודם כתוב מה לחפש');
+            return;
+          }
+          HapticFeedback.lightImpact();
+          debounce?.cancel();
+          Navigator.pop(ctx);
+          _toast(play ? 'מחפש ומנגן ביוטיוב…' : 'פותח תוצאות ביוטיוב…');
+          final r = await c.searchIn(_searchApp(), q, preferLink: play);
+          if (!mounted) return;
+          _toast(switch (r) {
+            'video' => 'מנגן ביוטיוב: "$q"',
+            'link' => 'פותח ביוטיוב את התוצאות ל"$q"',
+            'novideo' => 'יוטיוב נפתחה, אבל לא נמצאה תוצאה ל"$q"',
+            'opened' => 'יוטיוב נפתחה',
+            _ => 'הטלוויזיה לא עונה',
+          });
+        }
+
+        Widget label(String t, {double size = 13}) => Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(t, maxLines: 1, style: TextStyle(fontSize: size, fontWeight: FontWeight.w700)),
               ),
-            ]),
-          ),
-          _field(text,
-              hint: 'מה לחפש?',
-              autofocus: true,
-              onChanged: live,
-              onSubmit: (_) => flush()),
-          Row(children: [
-            Expanded(child: _primary('▶ נגן ביוטיוב', () => ytSearch(true))),
-            const SizedBox(width: 8),
-            Expanded(child: _primary('🔍 תוצאות ביוטיוב', () => ytSearch(false))),
-          ]),
-          _hint('בשאר האפליקציות: הטקסט נשלח לשדה שפתוח בטלוויזיה כשמפסיקים להקליד לשנייה. "אישור" שולח אותו ולוחץ Enter.'),
-          Row(children: [
-            Expanded(flex: 2, child: _primary('אישור ↵', search)),
-            const SizedBox(width: 8),
-            Expanded(
-              child: SizedBox(
-                height: 46,
-                child: TextButton(
-                  style: TextButton.styleFrom(
-                      backgroundColor: C.btn,
-                      foregroundColor: C.text,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-                  onPressed: () {
-                    final v = text.text;
-                    if (v.isEmpty) {
-                      _key(K.del);
-                      return;
-                    }
-                    final nv = v.characters.skipLast(1).toString();
-                    text.text = nv;
-                    if (nv.isEmpty) {
-                      debounce?.cancel();
-                      final c = cur;
-                      if (c != null && sent.isNotEmpty) {
-                        c.clearText(sent.length);
-                      } else {
-                        _key(K.del);
-                      }
-                      sent = '';
-                    } else {
-                      live(nv);
-                    }
-                  },
-                  child: const Text('⌫ מחק'),
-                ),
+            );
+
+        Widget nav(Widget child, int code, String semantics, {bool repeat = false}) => _rkey(
+              semantics: semantics,
+              repeat: repeat,
+              onPress: () => _key(code),
+              height: 42,
+              radius: 14,
+              child: child,
+            );
+
+        final c = cur;
+        return Padding(
+          // החלון עולה מעל המקלדת של הטלפון
+          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+          child: Container(
+            decoration: const BoxDecoration(
+              gradient: RC.bodyGradient,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(34)),
+              boxShadow: [BoxShadow(color: Color(0x66000000), blurRadius: 40, offset: Offset(0, -14))],
+            ),
+            padding: EdgeInsets.fromLTRB(18, 12, 18, 16 + MediaQuery.of(ctx).padding.bottom),
+            child: SingleChildScrollView(
+              child: ListenableBuilder(
+                listenable: c ?? ValueNotifier(0),
+                builder: (ctx, _) => Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 44,
+                          height: 5,
+                          decoration:
+                              BoxDecoration(color: const Color(0x33FFFFFF), borderRadius: BorderRadius.circular(3)),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      const Text('הקלדה בטלוויזיה',
+                          style: TextStyle(color: RC.text, fontSize: 17, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 2),
+                      const Text('בטלוויזיה: עמדו על שדה החיפוש ולחצו OK',
+                          maxLines: 2, style: TextStyle(color: RC.muted, fontSize: 12.5, height: 1.4)),
+                      if (c?.reportsIme == true)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(children: [
+                            StatusDot(c?.imeActive == true ? TvStatus.ready : TvStatus.connecting),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                  c?.imeActive == true ? 'שדה ההקלדה בטלוויזיה מחובר' : 'ממתין לשדה הקלדה בטלוויזיה…',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: RC.muted, fontSize: 11.5)),
+                            ),
+                          ]),
+                        ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: text,
+                        autofocus: true,
+                        textInputAction: TextInputAction.search,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        cursorColor: C.green,
+                        onChanged: live,
+                        onSubmitted: (_) => search(),
+                        style: const TextStyle(color: RC.text, fontSize: 20, fontWeight: FontWeight.w500),
+                        decoration: InputDecoration(
+                          hintText: 'מה לחפש?',
+                          hintStyle: const TextStyle(color: RC.muted, fontSize: 18),
+                          filled: true,
+                          fillColor: RC.fieldDeep,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                          suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: text,
+                            builder: (_, v, __) => v.text.isEmpty
+                                ? const SizedBox.shrink()
+                                : IconButton(
+                                    tooltip: 'ניקוי הכל',
+                                    onPressed: clearAll,
+                                    icon: const Text('✕',
+                                        style: TextStyle(color: RC.muted, fontSize: 18, fontWeight: FontWeight.w700)),
+                                  ),
+                          ),
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
+                          enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(16),
+                              borderSide: const BorderSide(color: RC.lip)),
+                          focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(16),
+                              borderSide: BorderSide(color: C.green.withAlpha(160), width: 1.5)),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      // שלח (גדול) ומחק
+                      Row(children: [
+                        Expanded(
+                          flex: 2,
+                          child: _rkey(
+                            semantics: 'שלח',
+                            onPress: search,
+                            height: 50,
+                            radius: 16,
+                            colors: const [Color(0xFF3BE29E), Color(0xFF1DB574)],
+                            lip: const Color(0xFF0B5E3B),
+                            textColor: const Color(0xFF06281A),
+                            child: label('שלח ↵', size: 17),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _rkey(
+                            semantics: 'מחק',
+                            repeat: true,
+                            onPress: deleteOne,
+                            height: 50,
+                            radius: 16,
+                            child: label('⌫ מחק', size: 15),
+                          ),
+                        ),
+                      ]),
+                      const SizedBox(height: 12),
+                      // ניווט בהצעות שבטלוויזיה – החיצים במיקומם הפיזי, לא מתהפכים בעברית
+                      Directionality(
+                        textDirection: TextDirection.ltr,
+                        child: Row(children: [
+                          Expanded(child: nav(const Icon(Icons.keyboard_arrow_left, size: 24), K.left, 'שמאלה', repeat: true)),
+                          const SizedBox(width: 6),
+                          Expanded(child: nav(const Icon(Icons.keyboard_arrow_up, size: 24), K.up, 'למעלה', repeat: true)),
+                          const SizedBox(width: 6),
+                          Expanded(child: nav(const Icon(Icons.keyboard_arrow_down, size: 24), K.down, 'למטה', repeat: true)),
+                          const SizedBox(width: 6),
+                          Expanded(child: nav(const Icon(Icons.keyboard_arrow_right, size: 24), K.right, 'ימינה', repeat: true)),
+                          const SizedBox(width: 6),
+                          Expanded(child: nav(label('OK', size: 14), K.ok, 'אישור')),
+                          const SizedBox(width: 6),
+                          Expanded(child: nav(label('חזרה', size: 12), K.back, 'חזרה')),
+                        ]),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(children: [
+                        Expanded(
+                          child: _rkey(
+                            semantics: 'נגן ביוטיוב',
+                            fireOnDown: false,
+                            onPress: () => ytSearch(true),
+                            height: 40,
+                            radius: 14,
+                            child: label('▶ נגן ביוטיוב', size: 12.5),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _rkey(
+                            semantics: 'תוצאות ביוטיוב',
+                            fireOnDown: false,
+                            onPress: () => ytSearch(false),
+                            height: 40,
+                            radius: 14,
+                            child: label('🔍 תוצאות ביוטיוב', size: 12.5),
+                          ),
+                        ),
+                      ]),
+                      if (c is TvConnection)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: TextButton(
+                            onPressed: asKeys,
+                            child: const Text('הטקסט לא מופיע? שלח כמקשים (אנגלית בלבד)',
+                                textAlign: TextAlign.center, style: TextStyle(color: RC.muted, fontSize: 12)),
+                          ),
+                        ),
+                      const SizedBox(height: 8),
+                      Center(
+                        child: _rkey(
+                          semantics: 'סגירה',
+                          fireOnDown: false,
+                          onPress: () => Navigator.pop(ctx),
+                          width: 120,
+                          height: 36,
+                          radius: 12,
+                          child: const Text('סגירה', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                        ),
+                      ),
+                    ]),
               ),
             ),
-          ]),
-          const SizedBox(height: 6),
-          if (c is TvConnection) TextButton(
-            onPressed: asKeys,
-            child: const Text('הטקסט לא מופיע? שלח כמקשים (אנגלית בלבד)',
-                style: TextStyle(color: C.muted, fontSize: 12.5)),
           ),
-          _ghost('סגור', () {
-            debounce?.cancel();
-            Navigator.pop(ctx);
-          }),
-        ]),
-      );
+        );
+      },
+    ).whenComplete(() {
+      debounce?.cancel();
+      debounce = null;
+      // משחררים את השדה רק אחרי שאנימציית הסגירה הסתיימה (השדה עוד מצויר בזמן הירידה)
+      Future.delayed(const Duration(milliseconds: 600), text.dispose);
     });
   }
 
