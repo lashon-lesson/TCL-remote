@@ -1110,7 +1110,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
                   textAlign: TextAlign.center, style: TextStyle(color: RC.muted, fontSize: 11, letterSpacing: 0.5)),
               const SizedBox(height: 8),
               row([
-                extra(Icons.keyboard_return, 'Enter', K.enter),
+                extra(Icons.input, 'Enter', K.enter),
                 extra(Icons.play_arrow_rounded, 'הפעלה', K.playPause),
                 extra(Icons.search, 'חיפוש', K.search),
                 extra(Icons.settings_outlined, 'הגדרות', K.settings),
@@ -1899,7 +1899,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
                 _showVoice();
               },
               height: 40,
-              child: _keyLabel(Icons.mic_none, 'דיבור'),
+              child: _keyLabel(Icons.mic, 'דיבור'),
             ),
             _rkey(
               semantics: 'מספרים',
@@ -1917,7 +1917,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
               semantics: 'חזרה',
               onPress: () => _key(K.back),
               height: 40,
-              child: _keyLabel(Icons.undo_rounded, 'חזרה'),
+              child: _keyLabel(Icons.arrow_back, 'חזרה'),
             ),
             _rkey(
               semantics: 'בית',
@@ -2016,18 +2016,17 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
             child: Row(children: [
               StatusDot(c?.status),
               const SizedBox(width: 8),
-              Flexible(
+              Expanded(
                 child: Text(c?.tv.name ?? 'הוסף טלוויזיה',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: RC.text, fontSize: 13, fontWeight: FontWeight.w600)),
+                    style: const TextStyle(color: RC.text, fontSize: 14, fontWeight: FontWeight.w600)),
               ),
               const SizedBox(width: 6),
               Text(c?.brandLabel ?? 'TV',
                   maxLines: 1,
                   style: const TextStyle(
-                      color: C.red, fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.5)),
-              const Spacer(),
+                      color: RC.muted, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 1)),
               const Icon(Icons.arrow_drop_down, size: 20, color: RC.muted),
             ]),
           ),
@@ -2060,7 +2059,10 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: FittedBox(
           fit: BoxFit.scaleDown,
-          child: Text(a.label, maxLines: 1, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+          child: Text(a.label,
+              maxLines: 1,
+              textDirection: RegExp(r'[\u0590-\u05FF]').hasMatch(a.label) ? TextDirection.rtl : TextDirection.ltr,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
         ),
       ),
     );
@@ -2101,8 +2103,8 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
           ),
           Positioned(top: 2, left: 75, child: arrow(Icons.arrow_drop_up, K.up, 'למעלה')),
           Positioned(bottom: 2, left: 75, child: arrow(Icons.arrow_drop_down, K.down, 'למטה')),
-          Positioned(left: 2, top: 75, child: arrow(Icons.arrow_left, K.left, 'שמאלה')),
-          Positioned(right: 2, top: 75, child: arrow(Icons.arrow_right, K.right, 'ימינה')),
+          Positioned(left: 2, top: 75, child: arrow(Icons.keyboard_arrow_left, K.left, 'שמאלה')),
+          Positioned(right: 2, top: 75, child: arrow(Icons.keyboard_arrow_right, K.right, 'ימינה')),
           Positioned(
             left: 60,
             top: 60,
