@@ -21,17 +21,20 @@ Future<bool> _open(String ip, int port, {int ms = 700}) async {
 }
 
 /// מזהה איזה סוג טלוויזיה נמצא בכתובת, או null אם לא נמצאה
-Future<FoundTv?> detectTv(String ip, {int ms = 700}) async {
+Future<FoundTv?> detectTv(String ip, {int ms = 1000}) async {
   final r = await Future.wait([
     _open(ip, 6466, ms: ms),
     _open(ip, 8001, ms: ms),
     _open(ip, 3000, ms: ms),
     _open(ip, 3001, ms: ms),
     _open(ip, vidaaPort, ms: ms),
+    _open(ip, 8002, ms: ms),
   ]);
   if (r[1]) {
-    final info = await samsungInfo(ip);
+    final info = await samsungInfo(ip) ?? await samsungInfo(ip); // ניסיון שני: טלוויזיה בהמתנה עונה לאט
     if (info != null) return (ip: ip, brand: 'samsung', name: info.name);
+    // שני הפורטים של שלט סמסונג פתוחים – כמעט בוודאות סמסונג, גם אם דף הפרטים לא ענה
+    if (r[5] && !r[0]) return (ip: ip, brand: 'samsung', name: '');
   }
   if (r[0]) return (ip: ip, brand: 'atv', name: '');
   if (r[4]) {
@@ -42,14 +45,59 @@ Future<FoundTv?> detectTv(String ip, {int ms = 700}) async {
   return null;
 }
 
-Future<List<FoundTv>> scanForTvs({void Function(double)? onProgress}) async {
+bool _isPrivate(String ip) =>
+    ip.startsWith('192.168.') ||
+    ip.startsWith('10.') ||
+    RegExp(r'^172\.(1[6-9]|2\d|3[01])\.').hasMatch(ip);
+
+/// מכשירים שעונים לחיפוש SSDP (רוב הטלוויזיות החכמות מכריזות על עצמן כך).
+/// התשובות מגיעות ישירות לטלפון, כך שזה עובד גם בלי הרשאת multicast
+Future<Set<String>> _ssdpHosts({int ms = 3000}) async {
+  final hosts = <String>{};
+  RawDatagramSocket? sock;
+  try {
+    final s = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+    sock = s;
+    s.listen((e) {
+      if (e != RawSocketEvent.read) return;
+      final d = s.receive();
+      if (d != null) hosts.add(d.address.address);
+    });
+    const targets = [
+      'ssdp:all',
+      'urn:dial-multiscreen-org:service:dial:1',
+      'urn:samsung.com:device:RemoteControlReceiver:1',
+      'urn:lge-com:service:webos-second-screen:1',
+      'urn:schemas-upnp-org:device:MediaRenderer:1',
+    ];
+    for (var round = 0; round < 2; round++) {
+      for (final st in targets) {
+        final msg = utf8.encode('M-SEARCH * HTTP/1.1\r\n'
+            'HOST: 239.255.255.250:1900\r\n'
+            'MAN: "ssdp:discover"\r\n'
+            'MX: 2\r\n'
+            'ST: $st\r\n\r\n');
+        try {
+          s.send(msg, InternetAddress('239.255.255.250'), 1900);
+        } catch (_) {}
+      }
+      await Future.delayed(Duration(milliseconds: ms ~/ 2));
+    }
+  } catch (_) {
+  } finally {
+    sock?.close();
+  }
+  return hosts;
+}
+
+/// [extraPrefixes] – רשתות נוספות לסריקה (למשל הרשת שבה הטלוויזיה הייתה קודם)
+Future<List<FoundTv>> scanForTvs(
+    {void Function(double)? onProgress, Set<String> extraPrefixes = const {}}) async {
+  // חיפוש SSDP רץ במקביל לסריקת הכתובות – מוצא גם טלוויזיה שעונה לאט או ברשת אחרת
+  final ssdp = _ssdpHosts();
   final ifaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4, includeLoopback: false);
 
-  bool isPrivate(String ip) =>
-      ip.startsWith('192.168.') ||
-      ip.startsWith('10.') ||
-      RegExp(r'^172\.(1[6-9]|2\d|3[01])\.').hasMatch(ip);
   bool isWifi(String name) =>
       name.startsWith('wlan') || name.startsWith('en') || name.startsWith('eth');
 
@@ -58,13 +106,14 @@ Future<List<FoundTv>> scanForTvs({void Function(double)? onProgress}) async {
     for (final i in ifaces) {
       if (wifiOnly && !isWifi(i.name)) continue;
       for (final a in i.addresses) {
-        if (!isPrivate(a.address)) continue;
+        if (!_isPrivate(a.address)) continue;
         final p = a.address.split('.');
         prefixes.add('${p[0]}.${p[1]}.${p[2]}');
       }
     }
     if (prefixes.isNotEmpty) break;
   }
+  prefixes.addAll(extraPrefixes);
 
   final hosts = [
     for (final p in prefixes)
@@ -72,7 +121,7 @@ Future<List<FoundTv>> scanForTvs({void Function(double)? onProgress}) async {
   ];
   final found = <FoundTv>[];
   var done = 0;
-  const batch = 32;
+  const batch = 48;
   for (var i = 0; i < hosts.length; i += batch) {
     final chunk = hosts.sublist(i, min(i + batch, hosts.length));
     await Future.wait(chunk.map((ip) async {
@@ -80,8 +129,17 @@ Future<List<FoundTv>> scanForTvs({void Function(double)? onProgress}) async {
       if (t != null) found.add(t);
     }));
     done += chunk.length;
-    onProgress?.call(done / hosts.length);
+    onProgress?.call(hosts.isEmpty ? 1 : done / hosts.length);
   }
+  // מכשירים שענו ל־SSDP ועוד לא זוהו: בודקים שוב, עם יותר זמן
+  final more = [
+    for (final ip in await ssdp)
+      if (_isPrivate(ip) && !found.any((f) => f.ip == ip)) ip
+  ];
+  await Future.wait(more.map((ip) async {
+    final t = await detectTv(ip, ms: 2000);
+    if (t != null && !found.any((f) => f.ip == ip)) found.add(t);
+  }));
   found.sort((a, b) =>
       int.parse(a.ip.split('.').last).compareTo(int.parse(b.ip.split('.').last)));
   return found;
@@ -121,7 +179,17 @@ Future<String?> relocateTv(TvDevice tv, Set<String> takenHosts) async {
   final here = await detectTv(tv.host, ms: 1500);
   if (here != null && here.brand == tv.brand) return null;
 
-  final found = await scanForTvs();
+  // סורקים גם את הרשת שבה הטלוויזיה הייתה (אם היא לא הרשת של הטלפון)
+  final p = tv.host.split('.');
+  final old = p.length == 4 && _isPrivate(tv.host) ? {'${p[0]}.${p[1]}.${p[2]}'} : <String>{};
+  final found = await scanForTvs(extraPrefixes: old);
+  return pickMovedTv(tv, found, takenHosts);
+}
+
+/// מבין הטלוויזיות שנמצאו – איזו היא [tv] שעברה לכתובת אחרת. null אם לא ברור.
+/// [requireMac] – רק התאמה לפי כתובת MAC (למשל כשמוסיפים טלוויזיה חדשה מאותו סוג)
+Future<String?> pickMovedTv(TvDevice tv, List<FoundTv> found, Set<String> takenHosts,
+    {bool requireMac = false}) async {
   final cands = [
     for (final t in found)
       if (t.brand == tv.brand && t.ip != tv.host && !takenHosts.contains(t.ip)) t
@@ -130,16 +198,23 @@ Future<String?> relocateTv(TvDevice tv, Set<String> takenHosts) async {
 
   final mine = macList(tv.mac);
   if (mine.isNotEmpty) {
+    final unknown = <FoundTv>[];
     for (final t in cands) {
       final m = await _macsOf(t);
       if (m.any(mine.contains)) return t.ip;
+      if (m.isEmpty) unknown.add(t);
     }
+    if (requireMac) return null;
     // יש לנו MAC אבל אף טלוויזיה לא התאימה – אולי היא לא מוסרת MAC
-    final unknown = <FoundTv>[];
-    for (final t in cands) {
-      if ((await _macsOf(t)).isEmpty) unknown.add(t);
-    }
-    return unknown.length == 1 ? unknown.first.ip : null;
+    return _single(tv, unknown);
   }
-  return cands.length == 1 ? cands.first.ip : null;
+  if (requireMac) return null;
+  return _single(tv, cands);
+}
+
+/// מועמדת יחידה – או, אם יש כמה, היחידה שהשם שלה זהה לשם הטלוויזיה השמורה
+String? _single(TvDevice tv, List<FoundTv> cands) {
+  if (cands.length == 1) return cands.first.ip;
+  final named = [for (final t in cands) if (t.name.isNotEmpty && t.name == tv.name) t];
+  return named.length == 1 ? named.first.ip : null;
 }

@@ -69,7 +69,11 @@ class LgConnection extends TvRemote {
   bool _keyRejected = false;
   String _typed = '';
   final _waiters = <String, Completer<Map<String, dynamic>>>{};
-  final _pending = <void Function()>[];
+  // פקודות שנלחצו בזמן שאין חיבור. פקודה ישנה מדי לא נשלחת (לחיצה "מאוחרת" מבלבלת)
+  final _pending = <({void Function() run, DateTime at})>[];
+  // מספר ניסיון החיבור: ניסיון ישן שמסתיים באיחור לא דורס חיבור חדש
+  int _gen = 0;
+  bool _secure = false;
 
   void _set(TvStatus s, {String? err}) {
     if (_disposed) return;
@@ -83,10 +87,16 @@ class LgConnection extends TvRemote {
 
   Future<WebSocket> _open() async {
     try {
-      return await WebSocket.connect('wss://${tv.host}:3001/', customClient: tvHttpClient())
+      final ws = await WebSocket.connect('wss://${tv.host}:3001/', customClient: tvHttpClient())
           .timeout(const Duration(seconds: 8));
+      _secure = true;
+      return ws;
     } catch (_) {
-      return await WebSocket.connect('ws://${tv.host}:3000/').timeout(const Duration(seconds: 8));
+      // הטלוויזיה כבר עבדה בחיבור מוצפן – לא יורדים לחיבור גלוי, שבו המפתח היה עובר בלי הצפנה
+      if (tv.tls) rethrow;
+      final ws = await WebSocket.connect('ws://${tv.host}:3000/').timeout(const Duration(seconds: 8));
+      _secure = false;
+      return ws;
     }
   }
 
@@ -96,22 +106,27 @@ class LgConnection extends TvRemote {
     _promptTimer?.cancel();
     _close();
     if (_disposed) return;
+    final gen = _gen;
     _set(TvStatus.connecting);
     try {
       final ws = await _open();
-      if (_disposed) {
+      if (_disposed || gen != _gen) {
         ws.close();
         return;
       }
       _ws = ws;
-      ws.pingInterval = const Duration(seconds: 20);
+      // ping כל 10 שניות: חיבור שמת בשקט מתגלה מהר, במקום שלחיצות "ייעלמו"
+      ws.pingInterval = const Duration(seconds: 10);
       ws.listen(_onMsg,
           onDone: () => _onClosed(ws), onError: (_) => _onClosed(ws), cancelOnError: true);
-      ws.add(jsonEncode({'type': 'register', 'id': 'reg0', 'payload': _registerPayload(tv.token)}));
-      _promptTimer = Timer(const Duration(seconds: 2), () {
+      final key = _keyRejected ? null : tv.token;
+      ws.add(jsonEncode({'type': 'register', 'id': 'reg0', 'payload': _registerPayload(key)}));
+      // עם מפתח שמור מחכים יותר: טלוויזיה איטית לא אמורה להקפיץ בקשת אישור
+      _promptTimer = Timer(Duration(seconds: key == null ? 2 : 4), () {
         if (status == TvStatus.connecting && _ws == ws) _set(TvStatus.approve);
       });
     } catch (_) {
+      if (gen != _gen) return;
       _scheduleRetry('הטלוויזיה לא עונה – בדוק שהיא דלוקה ושהכתובת נכונה');
     }
   }
@@ -131,18 +146,28 @@ class LgConnection extends TvRemote {
       if (type == 'registered') {
         _promptTimer?.cancel();
         final key = payload['client-key']?.toString();
+        var changed = false;
         if (key != null && key.isNotEmpty && key != tv.token) {
           tv.token = key;
-          onSave();
+          changed = true;
         }
+        // מעכשיו הטלוויזיה הזו רק בחיבור מוצפן (המפתח לא יישלח בחיבור גלוי)
+        if (_secure && !tv.tls) {
+          tv.tls = true;
+          changed = true;
+        }
+        if (changed) onSave();
         _fails = 0;
         _keyRejected = false;
         powered = true;
         _set(TvStatus.ready);
+        final now = DateTime.now();
         final items = List.of(_pending);
         _pending.clear();
-        for (final f in items) {
-          f();
+        for (final p in items) {
+          if (now.difference(p.at).inSeconds > 8) continue;
+          final run = p.run;
+          run();
         }
         _afterConnect();
       } else if (type == 'response' && payload['pairingType'] == 'PROMPT') {
@@ -151,12 +176,12 @@ class LgConnection extends TvRemote {
       } else if (type == 'error') {
         _promptTimer?.cancel();
         if (tv.token != null && !_keyRejected) {
-          // המפתח הישן נדחה – מבקשים אישור חדש
+          // המפתח לא התקבל – מנסים פעם אחת בלי מפתח (תופיע בקשת אישור). את המפתח השמור לא מוחקים:
+          // אם זו הייתה תקלה רגעית הוא עדיין טוב, ואם יאשרו – יגיע מפתח חדש במקומו
           _keyRejected = true;
-          tv.token = null;
-          onSave();
           connect();
         } else {
+          _keyRejected = false; // בפעם הבאה מנסים שוב עם המפתח השמור
           _close();
           _set(TvStatus.error, err: 'החיבור לא אושר בטלוויזיה – נסה שוב');
         }
@@ -227,7 +252,7 @@ class LgConnection extends TvRemote {
       f();
       return;
     }
-    if (_pending.length < 3) _pending.add(f);
+    if (_pending.length < 8) _pending.add((run: f, at: DateTime.now()));
     if (status == TvStatus.offline || status == TvStatus.error) {
       _fails = 0;
       connect();
@@ -262,13 +287,31 @@ class LgConnection extends TvRemote {
     }();
   }
 
+  /// מקשים שאפשר לשלוח גם בלי ערוץ ה"עכבר" (אם הוא לא נפתח)
+  static const _buttonFallback = {
+    'VOLUMEUP': 'ssap://audio/volumeUp',
+    'VOLUMEDOWN': 'ssap://audio/volumeDown',
+    'CHANNELUP': 'ssap://tv/channelUp',
+    'CHANNELDOWN': 'ssap://tv/channelDown',
+    'PLAY': 'ssap://media.controls/play',
+    'PAUSE': 'ssap://media.controls/pause',
+  };
+
   void _button(String name) => _whenReady(() async {
-        final p = await _pointer();
-        try {
-          p?.add('type:button\nname:$name\n\n');
-        } catch (_) {
-          _ptr = null;
+        final msg = 'type:button\nname:$name\n\n';
+        // ניסיון שני עם ערוץ חדש, אם הקודם נסגר בלי שידענו
+        for (var attempt = 0; attempt < 2; attempt++) {
+          final p = await _pointer();
+          if (p == null) break;
+          try {
+            p.add(msg);
+            return;
+          } catch (_) {
+            if (_ptr == p) _ptr = null;
+          }
         }
+        final uri = _buttonFallback[name];
+        if (uri != null) _request(uri);
       });
 
   static const _buttons = {
@@ -460,6 +503,7 @@ class LgConnection extends TvRemote {
   }
 
   void _close() {
+    _gen++; // ניסיון חיבור שעוד באמצע כבר לא רלוונטי
     final w = _ws;
     _ws = null;
     _closePointer();

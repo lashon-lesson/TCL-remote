@@ -53,6 +53,15 @@ class TvConnection extends TvRemote {
   bool _disposed = false;
   bool _pairOk = false;
   String? _pairFail;
+  // מספר ניסיון החיבור: ניסיון ישן שמסתיים באיחור לא דורס חיבור חדש
+  int _gen = 0;
+  // כמה פעמים ברצף הטלוויזיה דחתה את תעודת הטלפון (רק זה אומר שהצימוד באמת בוטל)
+  int _rejects = 0;
+  // בדיקת חיים: מתי הגיע מידע אחרון מהטלוויזיה, והמרווח בין ה־ping שלה
+  DateTime _lastRx = DateTime.now();
+  DateTime? _lastPing;
+  Duration? _pingGap;
+  Timer? _watch;
 
   void _set(TvStatus s, {String? err}) {
     if (_disposed) return;
@@ -77,6 +86,7 @@ class TvConnection extends TvRemote {
     _closeSockets();
     if (_disposed) return;
     if (!tv.paired) return startPairing();
+    final gen = _gen;
     _set(TvStatus.connecting);
     try {
       _connectingNow = true;
@@ -85,26 +95,74 @@ class TvConnection extends TvRemote {
               onBadCertificate: (_) => true,
               timeout: const Duration(seconds: 5))
           .whenComplete(() => _connectingNow = false);
-      if (_disposed) {
+      if (_disposed || gen != _gen) {
         s.destroy();
         return;
       }
       _remote = s;
+      _lastRx = DateTime.now();
+      _lastPing = null;
+      _pingGap = null;
       final reader = FrameReader(_onRemote);
-      s.listen(reader.add,
+      s.listen((Uint8List d) {
+        _lastRx = DateTime.now();
+        reader.add(d);
+      },
           onDone: () => _onRemoteClosed(s, null),
           onError: (e) => _onRemoteClosed(s, e),
           cancelOnError: true);
-    } on TlsException {
-      // בזמן התעוררות הטלוויזיה החיבור נקטע לפעמים באמצע – זה לא אומר שהצימוד בוטל
-      if (_waking) {
-        _scheduleRetry('הטלוויזיה מתעוררת…');
-      } else {
-        _unpaired();
-      }
+    } on TlsException catch (e) {
+      if (gen != _gen) return;
+      _onTlsFailure(e);
     } catch (e) {
+      if (gen != _gen) return;
       _scheduleRetry('הטלוויזיה לא עונה – בדוק שהיא דלוקה ושהכתובת נכונה');
     }
+  }
+
+  /// האם השגיאה היא דחייה מפורשת של תעודת הטלפון (הטלוויזיה שכחה את הצימוד),
+  /// ולא תקלת רשת רגעית (ניתוק, איפוס, פסק זמן, טלוויזיה שמתעוררת)
+  static bool _looksRejected(Object? e) {
+    final s = '$e'.toUpperCase();
+    return s.contains('CERTIFICATE') || s.contains('UNKNOWN_CA') || s.contains('ACCESS_DENIED');
+  }
+
+  /// שגיאת הצפנה בערוץ השליטה. מבטלים צימוד רק אם הטלוויזיה דחתה את התעודה פעמיים ברצף;
+  /// כל תקלה אחרת – מנסים שוב, והצימוד נשמר
+  void _onTlsFailure(Object e) {
+    if (!_waking && _looksRejected(e)) {
+      _rejects++;
+      if (_rejects >= 2) {
+        _rejects = 0;
+        _unpaired();
+        return;
+      }
+    } else {
+      _rejects = 0;
+    }
+    _scheduleRetry(_waking
+        ? 'הטלוויזיה מתעוררת…'
+        : _fails >= 3
+            ? 'החיבור נקטע שוב ושוב. אם הטלוויזיה שכחה את הטלפון – בחר "צמד / אשר מחדש"'
+            : 'החיבור נקטע – מנסה שוב');
+  }
+
+  /// החיבור "מת בשקט"? הטלוויזיה שולחת ping כל כמה שניות; אם לא הגיע ממנה כלום הרבה זמן –
+  /// החיבור כבר לא עובד, גם אם מערכת ההפעלה עוד לא דיווחה על כך
+  bool get _stale {
+    final gap = _pingGap;
+    if (_remote == null || gap == null) return false;
+    final limit = Duration(milliseconds: max(16000, gap.inMilliseconds * 3));
+    return DateTime.now().difference(_lastRx) > limit;
+  }
+
+  /// סוגר חיבור מת. המסך הראשי מתחבר מחדש לבד, ולחיצות שמגיעות בינתיים נשמרות בתור
+  void _dropStale() {
+    final s = _remote;
+    _remote = null;
+    _watch?.cancel();
+    s?.destroy();
+    _set(TvStatus.offline);
   }
 
   void _onRemote(Uint8List m) {
@@ -123,7 +181,12 @@ class TvConnection extends TvRemote {
                   .str(5, 'il.lior.tclremote')
                   .str(6, '1.0.0'))));
       _fails = 0;
+      _rejects = 0;
       _readyAt = DateTime.now();
+      _watch?.cancel();
+      _watch = Timer.periodic(const Duration(seconds: 5), (_) {
+        if (isReady && _stale) _dropStale();
+      });
       _set(TvStatus.ready);
       _flushPending();
       final w = _homeAfterWake;
@@ -136,6 +199,10 @@ class TvConnection extends TvRemote {
       _raw(Pb().msg(2, Pb().int32(1, 622)));
     } else if (f.has(8)) {
       final ping = f.msg(8);
+      final now = DateTime.now();
+      final lp = _lastPing;
+      if (lp != null) _pingGap = now.difference(lp);
+      _lastPing = now;
       _raw(Pb().msg(9, Pb().int32(1, ping?.int32(1) ?? 0)));
     } else if (f.has(20)) {
       final inject = f.msg(20);
@@ -190,11 +257,12 @@ class TvConnection extends TvRemote {
   void _onRemoteClosed(SecureSocket s, Object? e) {
     if (_remote != s) return;
     _remote = null;
+    _watch?.cancel();
     if (_disposed) return;
     final wasReady = status == TvStatus.ready;
-    // רק דחיית התעודה פירושה שהטלוויזיה שכחה את הטלפון
-    if (!wasReady && (e is TlsException || '$e'.toLowerCase().contains('certificate'))) {
-      _unpaired();
+    // שגיאת הצפנה לפני שהחיבור מוכן: אולי דחיית תעודה ואולי תקלה רגעית – מחליטים ב־_onTlsFailure
+    if (!wasReady && e != null && (e is TlsException || _looksRejected(e))) {
+      _onTlsFailure(e);
       return;
     }
     if (wasReady) {
@@ -231,14 +299,16 @@ class TvConnection extends TvRemote {
 
   void _send(Pb msg) {
     final data = msg.framed();
-    if (isReady && _remote != null) {
+    if (isReady && _remote != null && !_stale) {
       try {
         _remote!.add(data);
         return;
       } catch (_) {}
     }
+    // החיבור נראה מחובר אבל מת בשקט – לא שולחים "לאוויר": שומרים את הפקודה ומתחברים מחדש
+    if (isReady) _dropStale();
     // לא מחובר כרגע: שומרים את הפקודה ומתחברים מחדש
-    if (_pending.length < 3) _pending.add((data: data, at: DateTime.now()));
+    if (_pending.length < 12) _pending.add((data: data, at: DateTime.now()));
     if (status == TvStatus.offline || status == TvStatus.error) {
       _fails = 0;
       connect();
@@ -525,6 +595,7 @@ class TvConnection extends TvRemote {
   Future<void> startPairing() async {
     _retry?.cancel();
     _closeSockets();
+    final gen = _gen;
     _pairOk = false;
     _pairFail = null;
     _set(TvStatus.connecting);
@@ -533,7 +604,7 @@ class TvConnection extends TvRemote {
           context: _ctx(),
           onBadCertificate: (_) => true,
           timeout: const Duration(seconds: 5));
-      if (_disposed) {
+      if (_disposed || gen != _gen) {
         s.destroy();
         return;
       }
@@ -547,6 +618,7 @@ class TvConnection extends TvRemote {
           .msg(10, Pb().str(1, 'atvremote').str(2, 'TCL Remote ${identity.deviceId}'))
           .framed());
     } catch (e) {
+      if (gen != _gen) return;
       _set(TvStatus.error,
           err: 'לא ניתן להתחבר לטלוויזיה – בדוק שהיא דלוקה ושהכתובת נכונה');
     }
@@ -622,6 +694,8 @@ class TvConnection extends TvRemote {
   // ---------- כללי ----------
 
   void _closeSockets() {
+    _gen++; // ניסיון חיבור שעוד באמצע כבר לא רלוונטי
+    _watch?.cancel();
     final r = _remote, p = _pair;
     _remote = null;
     _pair = null;

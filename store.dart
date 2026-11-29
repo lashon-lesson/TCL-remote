@@ -131,6 +131,7 @@ class TvDevice {
   String? mac; // להדלקה דרך הרשת
   String brand;
   String? token; // אישור החיבור (סמסונג / LG)
+  bool tls; // הטלוויזיה כבר עבדה בחיבור מוצפן (LG) – לא שולחים לה את המפתח בחיבור גלוי
   TvDevice(
       {required this.id,
       required this.name,
@@ -138,7 +139,8 @@ class TvDevice {
       this.paired = false,
       this.mac,
       this.brand = 'atv',
-      this.token});
+      this.token,
+      this.tls = false});
 
   String get brandLabel => switch (brand) {
         'samsung' => 'SAMSUNG',
@@ -155,6 +157,7 @@ class TvDevice {
         'mac': mac,
         'brand': brand,
         'token': token,
+        'tls': tls,
       };
   factory TvDevice.fromJson(Map<String, dynamic> j) => TvDevice(
       id: j['id'],
@@ -163,7 +166,8 @@ class TvDevice {
       paired: j['paired'] == true,
       mac: j['mac'],
       brand: brands.contains(j['brand']) ? j['brand'] : 'atv',
-      token: j['token']);
+      token: j['token'],
+      tls: j['tls'] == true);
 }
 
 /// מזהי אפליקציות ידועים בסמסונג וב-LG

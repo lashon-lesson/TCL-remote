@@ -110,6 +110,7 @@ class _Mqtt {
   final _in = <int>[];
   Completer<int>? _connack;
   Timer? _ping;
+  DateTime _rx = DateTime.now(); // מתי הגיע מידע אחרון מהטלוויזיה
   int _pid = 0;
   bool closed = false;
   void Function(String topic, String payload)? onPublish;
@@ -160,7 +161,14 @@ class _Mqtt {
       if (rc == -1) throw TimeoutException('connack');
       throw _Refused(rc);
     }
-    m._ping = Timer.periodic(const Duration(seconds: 30), (_) => m._send(0xC0, const []));
+    // ping כל 20 שניות, והטלוויזיה עונה על כל אחד. אם לא הגיע ממנה כלום 50 שניות – החיבור מת בשקט
+    m._ping = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (DateTime.now().difference(m._rx) > const Duration(seconds: 50)) {
+        m._done();
+        return;
+      }
+      m._send(0xC0, const []);
+    });
     return m;
   }
 
@@ -176,6 +184,7 @@ class _Mqtt {
       _send(0x30, [..._str(topic), ...utf8.encode(payload)]);
 
   void _onData(Uint8List d) {
+    _rx = DateTime.now();
     _in.addAll(d);
     while (_in.length >= 2) {
       var mul = 1, len = 0, i = 1, b = 0;
@@ -277,7 +286,8 @@ class VidaaConnection extends TvRemote {
   Completer<List>? _appsWait;
   Completer<void>? _srcWait;
   final _appCache = <String, Map<String, dynamic>>{};
-  final _pending = <void Function()>[];
+  // פקודות שנלחצו בזמן שאין חיבור. פקודה ישנה מדי לא נשלחת (לחיצה "מאוחרת" מבלבלת)
+  final _pending = <({void Function() run, DateTime at})>[];
 
   void _set(TvStatus s, {String? err}) {
     if (_disposed) return;
@@ -322,8 +332,13 @@ class VidaaConnection extends TvRemote {
     _set(TvStatus.connecting);
     try {
       await _connectInner();
-    } on _Refused {
-      _set(TvStatus.error, err: 'הטלוויזיה סירבה לחיבור. נסה "צמד / אשר מחדש"');
+    } on _Refused catch (e) {
+      // 4/5 – שם משתמש/סיסמה שגויים או אין הרשאה: סירוב אמיתי. כל קוד אחר (למשל 3 – "השרת עסוק") זמני
+      if (e.code == 4 || e.code == 5) {
+        _set(TvStatus.error, err: 'הטלוויזיה סירבה לחיבור. נסה "צמד / אשר מחדש"');
+      } else {
+        _scheduleRetry('הטלוויזיה עסוקה – מנסה שוב');
+      }
     } catch (_) {
       _scheduleRetry('הטלוויזיה לא עונה – בדוק שהיא דלוקה ושהכתובת נכונה');
     } finally {
@@ -337,25 +352,29 @@ class VidaaConnection extends TvRemote {
 
     // 1. כבר מצומד – מתחברים עם האישור שהטלוויזיה נתנה
     if (st['cid'] is String && st['user'] is String) {
-      String? pass;
-      var refresh = false;
+      final String cid = st['cid'];
+      final String user = st['user'];
+      // סיסמאות לניסיון לפי הסדר: אישור הגישה, ואם נדחה – אישור הרענון (לפני שמוותרים על הצימוד)
+      final tries = <({String pass, bool refresh})>[];
       if (st['m'] == 'static') {
-        pass = 'multimqttservice';
-      } else if (st['at'] is String && (st['ate'] ?? 0) > now + 60) {
-        pass = st['at'];
-      } else if (st['rt'] is String && (st['rte'] ?? 0) > now + 60) {
-        pass = st['rt'];
-        refresh = true;
+        tries.add((pass: 'multimqttservice', refresh: false));
+      } else {
+        final at = st['at'], rt = st['rt'];
+        if (at is String && (st['ate'] ?? 0) > now + 60) tries.add((pass: at, refresh: false));
+        if (rt is String && (st['rte'] ?? 0) > now + 60) tries.add((pass: rt, refresh: true));
       }
-      if (pass != null) {
+      for (final t in tries) {
         try {
-          final m = await _Mqtt.open(tv.host, clientId: st['cid'], user: st['user'], pass: pass);
-          _start(m, st['cid'], paired: true, refresh: refresh);
+          final m = await _Mqtt.open(tv.host, clientId: cid, user: user, pass: t.pass);
+          _start(m, cid, paired: true, refresh: t.refresh);
           return;
-        } on _Refused {
-          // האישור פג או נמחק בטלוויזיה – צימוד חדש
+        } on _Refused catch (e) {
+          // רק "שם משתמש/סיסמה שגויים" (4) או "אין הרשאה" (5) אומרים שהאישור פג או נמחק בטלוויזיה.
+          // סירוב אחר הוא תקלה זמנית – לא מוחקים את הצימוד
+          if (e.code != 4 && e.code != 5) rethrow;
         }
       }
+      // האישור פג או נמחק בטלוויזיה – צימוד חדש
       st = {};
       _save(st);
     }
@@ -452,10 +471,13 @@ class VidaaConnection extends TvRemote {
     _fails = 0;
     powered ??= true;
     _set(TvStatus.ready);
+    final now = DateTime.now();
     final items = List.of(_pending);
     _pending.clear();
-    for (final f in items) {
-      f();
+    for (final p in items) {
+      if (now.difference(p.at).inSeconds > 10) continue;
+      final run = p.run;
+      run();
     }
   }
 
@@ -580,7 +602,7 @@ class VidaaConnection extends TvRemote {
       f();
       return;
     }
-    if (_pending.length < 6) _pending.add(f);
+    if (_pending.length < 8) _pending.add((run: f, at: DateTime.now()));
     if (status == TvStatus.offline || status == TvStatus.error) {
       _fails = 0;
       connect();

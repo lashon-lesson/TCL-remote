@@ -94,14 +94,42 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  DateTime? _pausedAt;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _pausedAt ??= DateTime.now();
+      return;
+    }
     if (state == AppLifecycleState.resumed) {
+      final p = _pausedAt;
+      _pausedAt = null;
+      // ברקע מערכת ההפעלה סוגרת לפעמים חיבורים בלי להודיע, אז החיבור "נראה מחובר" אבל לחיצות לא מגיעות.
+      // אחרי יותר מ־20 שניות ברקע מתחברים מחדש לכל טלוויזיה, גם אם היא נראית מחוברת
+      final long = p != null && DateTime.now().difference(p).inSeconds >= 20;
       _checkUpdate();
       for (final c in conns.values) {
-        if (!c.isReady && c.status != TvStatus.pairing && c.status != TvStatus.approve) c.connect();
+        if (c.status == TvStatus.pairing || c.status == TvStatus.approve) continue;
+        if (!c.isReady || long) c.connect();
       }
     }
+  }
+
+  final _lastStatus = <String, TvStatus>{};
+  final _autoAt = <String, DateTime>{};
+
+  /// חיבור שהיה מוכן נפל בזמן שהאפליקציה פתוחה – מתחברים שוב לבד, כדי שהלחיצה הבאה תעבוד מיד.
+  /// לכל היותר פעם בדקה לכל טלוויזיה, כדי לא "לריב" עם טלפון אחר שמתחבר אליה
+  void _autoReconnect(TvRemote c) {
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    final id = c.tv.id;
+    final last = _autoAt[id];
+    if (last != null && DateTime.now().difference(last).inSeconds < 60) return;
+    _autoAt[id] = DateTime.now();
+    Timer(const Duration(milliseconds: 1500), () {
+      if (mounted && conns[id] == c && c.status == TvStatus.offline) c.connect();
+    });
   }
 
   String? _initError;
@@ -188,9 +216,28 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     c.connect();
   }
 
+  /// אחרי חיפוש ברשת: טלוויזיה שמורה שלא מתחברת ונמצאה בכתובת אחרת (לפי MAC) – מעדכנים את הכתובת שלה,
+  /// במקום שתופיע כ"טלוויזיה חדשה" ותצטרך צימוד מחדש
+  Future<void> _adoptMoved(List<FoundTv> found) async {
+    for (final tv in List.of(tvs)) {
+      final c = conns[tv.id];
+      if (c == null || c.isReady || found.any((f) => f.ip == tv.host)) continue;
+      final taken = {for (final t in tvs) if (t.id != tv.id) t.host};
+      final ip = await pickMovedTv(tv, found, taken, requireMac: true);
+      if (ip == null || !mounted || conns[tv.id] != c || c.isReady) continue;
+      tv.host = ip;
+      store?.saveTvs(tvs);
+      _toast('${tv.name} נמצאה בכתובת חדשה ($ip) – מתחבר מחדש');
+      c.connect();
+    }
+  }
+
   void _onConnChange(TvRemote c) {
     if (!mounted) return;
     setState(() {});
+    final prev = _lastStatus[c.tv.id];
+    _lastStatus[c.tv.id] = c.status;
+    if (prev == TvStatus.ready && c.status == TvStatus.offline) _autoReconnect(c);
     if (c.status == TvStatus.error) _relocate(c);
     if (c.tv.id == sel &&
         (c.status == TvStatus.pairing || c.status == TvStatus.approve) &&
@@ -568,6 +615,8 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
                         final r = await scanForTvs(onProgress: (p) {
                           if (ctx.mounted) setS(() => progress = p);
                         });
+                        if (!ctx.mounted) return;
+                        await _adoptMoved(r);
                         if (!ctx.mounted) return;
                         setS(() {
                           scanning = false;

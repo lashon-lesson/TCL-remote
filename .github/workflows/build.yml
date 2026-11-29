@@ -63,7 +63,7 @@ jobs:
           cache: true
 
       - name: Setup Shorebird
-        if: env.SHOREBIRD_TOKEN != ''
+        if: env.SHOREBIRD_TOKEN != '' && github.ref == 'refs/heads/main'
         uses: shorebirdtech/setup-shorebird@v1
         with:
           cache: true
@@ -71,7 +71,7 @@ jobs:
       - run: bash scripts/prepare.sh
 
       - name: Create Shorebird app (first time only)
-        if: env.SHOREBIRD_TOKEN != '' && hashFiles('shorebird.yaml') == ''
+        if: env.SHOREBIRD_TOKEN != '' && hashFiles('shorebird.yaml') == '' && github.ref == 'refs/heads/main'
         run: |
           shorebird init --display-name "TCL Remote"
           git config user.name "github-actions[bot]"
@@ -81,7 +81,7 @@ jobs:
           git push
 
       - name: Build – automatic update (Shorebird)
-        if: env.SHOREBIRD_TOKEN != ''
+        if: env.SHOREBIRD_TOKEN != '' && github.ref == 'refs/heads/main'
         run: |
           if shorebird patch android --release-version="$VERSION" --allow-native-diffs --allow-asset-diffs; then
             echo "KIND=patch" >> $GITHUB_ENV
@@ -93,7 +93,8 @@ jobs:
           fi
 
       - name: Build – plain Flutter (no Shorebird key)
-        if: env.SHOREBIRD_TOKEN == ''
+        # without the Shorebird key, or on a branch other than main: a plain build (on a branch it is only a check)
+        if: env.SHOREBIRD_TOKEN == '' || github.ref != 'refs/heads/main'
         run: |
           flutter build apk --release
           echo "KIND=release" >> $GITHUB_ENV
@@ -111,7 +112,7 @@ jobs:
           path: TCL-Remote.apk
 
       - name: Publish for the in-app updater
-        if: env.KIND == 'release'
+        if: env.KIND == 'release' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: b${{ env.BUILD }}

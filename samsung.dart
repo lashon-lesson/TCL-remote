@@ -55,7 +55,11 @@ class SamsungConnection extends TvRemote {
   bool _disposed = false;
   bool _playing = false;
   Completer<List<({String id, String name})>>? _appsWaiter;
-  final _pending = <String>[];
+  // פקודות שנלחצו בזמן שאין חיבור. פקודה ישנה מדי לא נשלחת (לחיצה "מאוחרת" מבלבלת)
+  final _pending = <({String data, DateTime at})>[];
+  // מספר ניסיון החיבור: ניסיון ישן שמסתיים באיחור לא דורס חיבור חדש
+  int _gen = 0;
+  bool _secure = false;
 
   static final _name = base64.encode(utf8.encode('Phone Remote'));
 
@@ -72,15 +76,22 @@ class SamsungConnection extends TvRemote {
   Future<WebSocket> _open() async {
     final token = tv.token == null ? '' : '&token=${tv.token}';
     try {
-      return await WebSocket.connect(
+      final ws = await WebSocket.connect(
         'wss://${tv.host}:8002/api/v2/channels/samsung.remote.control?name=$_name$token',
         customClient: tvHttpClient(),
       ).timeout(const Duration(seconds: 8));
+      _secure = true;
+      return ws;
     } catch (_) {
+      // יש אישור שמור – הטלוויזיה עובדת בחיבור המוצפן. תקלה רגעית בו לא מעבירה לחיבור הישן:
+      // שם אין אישור, הטלוויזיה הייתה מבקשת אישור מחדש (ואף מוחקת את האישור השמור)
+      if (tv.token != null) rethrow;
       // דגמים ישנים (2016–2017) – בלי הצפנה
-      return await WebSocket.connect(
+      final ws = await WebSocket.connect(
         'ws://${tv.host}:8001/api/v2/channels/samsung.remote.control?name=$_name',
       ).timeout(const Duration(seconds: 8));
+      _secure = false;
+      return ws;
     }
   }
 
@@ -90,22 +101,26 @@ class SamsungConnection extends TvRemote {
     _authTimer?.cancel();
     _close();
     if (_disposed) return;
+    final gen = _gen;
     _set(TvStatus.connecting);
     try {
       final ws = await _open();
-      if (_disposed) {
+      if (_disposed || gen != _gen) {
         ws.close();
         return;
       }
       _ws = ws;
-      ws.pingInterval = const Duration(seconds: 20);
+      // ping כל 10 שניות: חיבור שמת בשקט מתגלה מהר, במקום שלחיצות "ייעלמו"
+      ws.pingInterval = const Duration(seconds: 10);
       ws.listen(_onMsg,
           onDone: () => _onClosed(ws), onError: (_) => _onClosed(ws), cancelOnError: true);
-      // אם הטלוויזיה לא אישרה מיד – כנראה מוצגת עליה בקשת אישור
-      _authTimer = Timer(const Duration(milliseconds: 1500), () {
+      // אם הטלוויזיה לא אישרה מיד – כנראה מוצגת עליה בקשת אישור.
+      // עם אישור שמור מחכים יותר: טלוויזיה איטית לא אמורה להקפיץ בקשת אישור
+      _authTimer = Timer(Duration(milliseconds: tv.token == null ? 1500 : 4000), () {
         if (status == TvStatus.connecting && _ws == ws) _set(TvStatus.approve);
       });
     } catch (_) {
+      if (gen != _gen) return;
       _scheduleRetry('הטלוויזיה לא עונה – בדוק שהיא דלוקה ושהכתובת נכונה');
     }
   }
@@ -130,19 +145,24 @@ class SamsungConnection extends TvRemote {
         _fails = 0;
         powered = true;
         _set(TvStatus.ready);
+        final now = DateTime.now();
         final items = List.of(_pending);
         _pending.clear();
         for (final p in items) {
+          if (now.difference(p.at).inSeconds > 8) continue;
           try {
-            _ws?.add(p);
+            _ws?.add(p.data);
           } catch (_) {}
         }
         _refreshMac();
         break;
       case 'ms.channel.unauthorized':
         _authTimer?.cancel();
-        tv.token = null;
-        onSave();
+        // דחייה מפורשת מהטלוויזיה. האישור נמחק רק אם נשלח בחיבור המוצפן (בחיבור הישן הוא לא נשלח בכלל)
+        if (_secure && tv.token != null) {
+          tv.token = null;
+          onSave();
+        }
         _close();
         _set(TvStatus.error,
             err: 'הטלוויזיה חסמה את החיבור. בטלוויזיה: הגדרות ← כללי ← מנהל התקנים חיצוניים ← רשימת התקנים, ואפשר את "Phone Remote"');
@@ -207,7 +227,7 @@ class SamsungConnection extends TvRemote {
         return;
       } catch (_) {}
     }
-    if (_pending.length < 3) _pending.add(data);
+    if (_pending.length < 8) _pending.add((data: data, at: DateTime.now()));
     if (status == TvStatus.offline || status == TvStatus.error) {
       _fails = 0;
       connect();
@@ -376,6 +396,7 @@ class SamsungConnection extends TvRemote {
   // ---------- כללי ----------
 
   void _close() {
+    _gen++; // ניסיון חיבור שעוד באמצע כבר לא רלוונטי
     final w = _ws;
     _ws = null;
     try {
